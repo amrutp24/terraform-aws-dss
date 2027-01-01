@@ -162,3 +162,42 @@ variable "enable_ssm" {
   type        = bool
   default     = false
 }
+
+variable "eks_tools" {
+  description = <<-EOT
+    Install what Dataiku's EKS plugin calls on the host: kubectl, the AWS CLI
+    and aws-iam-authenticator. The plugin downloads eksctl itself.
+
+    This is tools only and creates no IAM. It is enough for a plugin that is
+    given credentials in its own settings, or for a role you attach policies
+    to yourself through the instance_role_name output. To let DSS create
+    clusters with the instance's role, set eks_manage_clusters instead, which
+    includes this.
+
+    Read at first boot, like the rest of the install. Turning it on for an
+    instance that already exists restarts it, because its user data changes,
+    and installs nothing until the instance is replaced.
+  EOT
+  type        = bool
+  default     = false
+}
+
+variable "eks_manage_clusters" {
+  description = <<-EOT
+    Let DSS create and delete EKS clusters through Dataiku's EKS plugin, with
+    the instance's own role and no access key anywhere. Installs the tools
+    eks_tools installs, and attaches to the instance role the policies eksctl
+    documents as its minimum.
+
+    Those policies are wide: AmazonEC2FullAccess, AWSCloudFormationFullAccess,
+    every EKS action, and IAM actions on roles, profiles and policies named
+    eksctl-*. eksctl builds a VPC, subnets, a NAT gateway and node groups for
+    each cluster and nothing narrower creates all of them. Anyone who can run
+    code as the DSS user on the instance can use the role, so turn this on for
+    an instance whose administrators you would give those rights to.
+
+    Off by default. Creates an instance profile even when enable_ssm is off.
+  EOT
+  type        = bool
+  default     = false
+}

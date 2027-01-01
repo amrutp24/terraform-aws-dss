@@ -47,12 +47,16 @@ data "aws_subnets" "selected" {
 
 module "bootstrap" {
   source  = "amrutp24/dss-bootstrap/null"
-  version = "~> 0.3"
+  version = "~> 0.4"
 
   dss_version  = var.dss_version
   dss_port     = var.dss_port
   data_dir     = var.data_dir
   license_json = var.license_json
+
+  # kubectl, the AWS CLI and aws-iam-authenticator, which Dataiku's EKS
+  # plugin calls on the host.
+  eks_tools = local.eks_tools
 
   # Read on the instance, so no licence material reaches state or metadata.
   # The instance profile below grants this and nothing else.
@@ -82,7 +86,10 @@ data "aws_region" "current" {}
 
 locals {
   # Either feature needs the instance to have an identity of its own.
-  needs_instance_profile = var.enable_ssm || var.license_ssm_parameter != null
+  needs_instance_profile = var.enable_ssm || var.license_ssm_parameter != null || var.eks_manage_clusters
+
+  # Permission to create clusters is no use without the tools that do it.
+  eks_tools = var.eks_tools || var.eks_manage_clusters
 }
 
 resource "aws_security_group" "dss" {
@@ -237,3 +244,146 @@ resource "aws_iam_role_policy" "license_read" {
 }
 
 data "aws_caller_identity" "current" {}
+
+# ---------------------------------------------------------------------------
+# Creating EKS clusters from DSS
+# ---------------------------------------------------------------------------
+
+# Dataiku's EKS plugin runs eksctl on the instance, with the instance's own
+# role. What follows is the set eksctl documents as its minimum, unchanged:
+# two policies AWS publishes and two of its own.
+#
+#   https://docs.aws.amazon.com/eks/latest/eksctl/minimum-iam-policies.html
+#
+# It is wide, and eks_manage_clusters says so. eksctl builds a cluster out of
+# a VPC, subnets, a NAT gateway, security groups, launch templates, roles and
+# CloudFormation stacks, and nothing narrower than this creates all of them.
+# The IAM part is the one place it is scoped: to roles, profiles and policies
+# whose names start with eksctl-.
+resource "aws_iam_role_policy_attachment" "eksctl_ec2" {
+  count = var.eks_manage_clusters ? 1 : 0
+
+  role       = aws_iam_role.ssm[0].name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEC2FullAccess"
+}
+
+resource "aws_iam_role_policy_attachment" "eksctl_cloudformation" {
+  count = var.eks_manage_clusters ? 1 : 0
+
+  role       = aws_iam_role.ssm[0].name
+  policy_arn = "arn:aws:iam::aws:policy/AWSCloudFormationFullAccess"
+}
+
+data "aws_iam_policy_document" "eksctl_eks" {
+  count = var.eks_manage_clusters ? 1 : 0
+
+  statement {
+    actions   = ["eks:*"]
+    resources = ["*"]
+  }
+
+  statement {
+    actions = ["ssm:GetParameter", "ssm:GetParameters"]
+    resources = [
+      "arn:aws:ssm:*:${data.aws_caller_identity.current.account_id}:parameter/aws/*",
+      "arn:aws:ssm:*::parameter/aws/*",
+    ]
+  }
+
+  statement {
+    actions   = ["kms:CreateGrant", "kms:DescribeKey"]
+    resources = ["*"]
+  }
+
+  statement {
+    actions   = ["logs:PutRetentionPolicy"]
+    resources = ["*"]
+  }
+}
+
+resource "aws_iam_role_policy" "eksctl_eks" {
+  count = var.eks_manage_clusters ? 1 : 0
+
+  name_prefix = "${var.name}-eksctl-eks-"
+  role        = aws_iam_role.ssm[0].id
+  policy      = data.aws_iam_policy_document.eksctl_eks[0].json
+}
+
+locals {
+  iam_arn_prefix = "arn:aws:iam::${data.aws_caller_identity.current.account_id}"
+}
+
+data "aws_iam_policy_document" "eksctl_iam" {
+  count = var.eks_manage_clusters ? 1 : 0
+
+  statement {
+    actions = [
+      "iam:CreateInstanceProfile",
+      "iam:DeleteInstanceProfile",
+      "iam:GetInstanceProfile",
+      "iam:RemoveRoleFromInstanceProfile",
+      "iam:GetRole",
+      "iam:CreateRole",
+      "iam:DeleteRole",
+      "iam:AttachRolePolicy",
+      "iam:PutRolePolicy",
+      "iam:UpdateAssumeRolePolicy",
+      "iam:AddRoleToInstanceProfile",
+      "iam:ListInstanceProfilesForRole",
+      "iam:PassRole",
+      "iam:DetachRolePolicy",
+      "iam:DeleteRolePolicy",
+      "iam:GetRolePolicy",
+      "iam:GetOpenIDConnectProvider",
+      "iam:CreateOpenIDConnectProvider",
+      "iam:DeleteOpenIDConnectProvider",
+      "iam:TagOpenIDConnectProvider",
+      "iam:ListAttachedRolePolicies",
+      "iam:TagRole",
+      "iam:UntagRole",
+      "iam:GetPolicy",
+      "iam:CreatePolicy",
+      "iam:DeletePolicy",
+      "iam:ListPolicyVersions",
+    ]
+    resources = [
+      "${local.iam_arn_prefix}:instance-profile/eksctl-*",
+      "${local.iam_arn_prefix}:role/eksctl-*",
+      "${local.iam_arn_prefix}:policy/eksctl-*",
+      "${local.iam_arn_prefix}:oidc-provider/*",
+      "${local.iam_arn_prefix}:role/aws-service-role/eks-nodegroup.amazonaws.com/AWSServiceRoleForAmazonEKSNodegroup",
+      "${local.iam_arn_prefix}:role/eksctl-managed-*",
+    ]
+  }
+
+  statement {
+    actions = ["iam:GetRole", "iam:GetUser"]
+    resources = [
+      "${local.iam_arn_prefix}:role/*",
+      "${local.iam_arn_prefix}:user/*",
+    ]
+  }
+
+  statement {
+    actions   = ["iam:CreateServiceLinkedRole"]
+    resources = ["*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "iam:AWSServiceName"
+      values = [
+        "eks.amazonaws.com",
+        "eks-nodegroup.amazonaws.com",
+        "eks-fargate.amazonaws.com",
+      ]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "eksctl_iam" {
+  count = var.eks_manage_clusters ? 1 : 0
+
+  name_prefix = "${var.name}-eksctl-iam-"
+  role        = aws_iam_role.ssm[0].id
+  policy      = data.aws_iam_policy_document.eksctl_iam[0].json
+}

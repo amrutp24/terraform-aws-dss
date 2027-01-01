@@ -20,7 +20,7 @@ provider "aws" {
 
 module "dss" {
   source  = "amrutp24/dss/aws"
-  version = "~> 0.2"
+  version = "~> 0.3"
 
   allowed_cidr_blocks = ["203.0.113.0/24"] # replace: your office or VPN range
 
@@ -129,6 +129,109 @@ a secret store.
 | `session_command` | Ready-made `aws ssm start-session` line. Null unless `enable_ssm`. |
 | `api_key_path` | Where on the instance the bootstrap wrote the admin API key. |
 | `instance_profile_name` | The profile attached to the instance, if one was created. |
+| `instance_role_name` | The role behind that profile, for attaching policies of your own. Null when there is none. |
+
+## EKS clusters from DSS
+
+DSS can create an EKS cluster, or attach to one, through
+[Dataiku's EKS plugin](https://doc.dataiku.com/dss/latest/containers/eks/managed.html).
+The plugin runs eksctl on the instance, so the instance needs some tools and
+some rights. Both are off by default.
+
+```hcl
+module "dss" {
+  source  = "amrutp24/dss/aws"
+  version = "~> 0.3"
+
+  name                = "dss"
+  region              = "us-east-1"
+  allowed_cidr_blocks = ["203.0.113.4/32"]
+
+  eks_manage_clusters = true
+}
+```
+
+| Variable | What it does |
+| --- | --- |
+| `eks_tools` | Installs kubectl, the AWS CLI and aws-iam-authenticator at boot. Creates no IAM. |
+| `eks_manage_clusters` | The same tools, plus the policies eksctl documents as [its minimum](https://docs.aws.amazon.com/eks/latest/eksctl/minimum-iam-policies.html) on the instance's role, so DSS can create and delete clusters with no access key anywhere. |
+
+`eks_manage_clusters` is wide, and it is meant to be a decision. It attaches
+`AmazonEC2FullAccess` and `AWSCloudFormationFullAccess`, every EKS action, and
+IAM actions on roles, profiles and policies named `eksctl-*`. eksctl builds a
+VPC, subnets, a NAT gateway and node groups for each cluster, and nothing
+narrower creates all of them. Anyone who can run code as the DSS user can use
+the role.
+
+`eks_tools` on its own is for the cases that need less: a plugin given
+credentials in its own settings, or DSS attaching to a cluster somebody else
+runs. For the second, attach what that needs to `instance_role_name`.
+
+Then the cluster itself is a resource of the `dataiku` provider, in the second
+apply:
+
+```hcl
+resource "dataiku_plugin" "eks" {
+  plugin_id          = "eks-clusters"
+  python_interpreter = "PYTHON312"
+}
+
+resource "dataiku_cluster" "eks" {
+  name = "analytics"
+  type = "pycluster_${dataiku_plugin.eks.plugin_id}_create-eks-cluster"
+
+  config_json = jsonencode({
+    connectionInfo = {
+      mode                = "INLINE"
+      inlinedConfig       = { region = "us-east-1" }
+      inlinedPluginConfig = {}
+    }
+
+    # Has to be sent even when it is empty.
+    networkingSettings = {
+      mode                = "INLINE"
+      inlinedConfig       = {}
+      inlinedPluginConfig = {}
+    }
+
+    # The plugin's own default is three m7i.4xlarge with 200 GB each.
+    nodePool = {
+      mode = "INLINE"
+      inlinedConfig = {
+        machineType         = "t3.medium"
+        numNodes            = 1
+        numNodesAutoscaling = false
+        diskSizeGb          = 30
+      }
+      inlinedPluginConfig = {}
+    }
+
+    installMetricsServer = true
+  })
+
+  started = true
+}
+```
+
+Checked on 2027-01-01 with DSS 15.2.0 and version 1.6.0 of the plugin: on an
+instance this module had just created with `eks_manage_clusters`, and
+nothing installed or granted by hand, DSS created a cluster with that
+configuration, kept it running through a change, and deleted it. It took 24
+minutes and left nothing in the account. Attaching to a cluster that exists
+has not been run.
+
+Three things to know:
+
+- The cluster is not in this module's state. Destroying the instance does not
+  remove a cluster DSS created. Destroy the `dataiku_cluster` first.
+- That destroy returns about two minutes before AWS has finished deleting the
+  cluster, and the deletion runs with the instance's role. Wait for the
+  `eksctl-<name>-cluster` CloudFormation stack to go before destroying the
+  instance.
+- The tools are installed at first boot and only then. Turning either
+  variable on for an instance that already exists changes its user data, which
+  Terraform does by stopping and starting the instance, and still installs
+  nothing. Set them when the instance is created, or replace it.
 
 ## Limits
 
