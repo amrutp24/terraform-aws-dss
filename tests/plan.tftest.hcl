@@ -254,3 +254,158 @@ run "ssm_attaches_a_profile_to_the_instance" {
     error_message = "The role should carry the policy AWS publishes for Session Manager, and not a hand-rolled one."
   }
 }
+
+# ---------------------------------------------------------------------------
+# EKS
+# ---------------------------------------------------------------------------
+
+run "nothing_for_eks_by_default" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      length(aws_iam_role_policy_attachment.eksctl_ec2) == 0,
+      length(aws_iam_role_policy_attachment.eksctl_cloudformation) == 0,
+      length(aws_iam_role_policy.eksctl_eks) == 0,
+      length(aws_iam_role_policy.eksctl_iam) == 0,
+    ])
+    error_message = "A module left at its defaults must grant nothing for EKS."
+  }
+
+  assert {
+    condition     = !strcontains(module.bootstrap.install_script, "aws-iam-authenticator")
+    error_message = "A module left at its defaults must not install the EKS tools."
+  }
+
+  assert {
+    condition     = output.instance_role_name == null
+    error_message = "There is no role to name when the module created none."
+  }
+}
+
+# The tools and the rights are separate decisions. A plugin given credentials
+# in its own settings, or a role with narrower policies of the caller's own,
+# wants the first without the second.
+run "eks_tools_install_the_tools_and_grant_nothing" {
+  command = plan
+
+  variables {
+    eks_tools = true
+  }
+
+  assert {
+    condition = anytrue([
+      for line in split("\n", module.bootstrap.install_script) :
+      strcontains(split("#", line)[0], "--output /usr/local/bin/aws-iam-authenticator")
+    ])
+    error_message = "eks_tools should put the tools the EKS plugin calls on the host."
+  }
+
+  assert {
+    condition     = length(aws_iam_role.ssm) == 0 && length(aws_iam_instance_profile.ssm) == 0
+    error_message = "eks_tools on its own must create no IAM."
+  }
+
+  assert {
+    condition     = length(aws_iam_role_policy_attachment.eksctl_ec2) == 0 && length(aws_iam_role_policy.eksctl_iam) == 0
+    error_message = "eks_tools on its own must not grant the rights to create clusters."
+  }
+}
+
+run "eks_manage_clusters_grants_what_eksctl_needs_and_installs_the_tools" {
+  command = plan
+
+  variables {
+    eks_manage_clusters = true
+  }
+
+  # Without enable_ssm or a licence parameter there is no role yet, and the
+  # policies below would have nothing to hang on.
+  assert {
+    condition     = length(aws_iam_role.ssm) == 1 && length(aws_iam_instance_profile.ssm) == 1
+    error_message = "eks_manage_clusters must create a role and an instance profile on its own."
+  }
+
+  assert {
+    condition     = one(aws_iam_role_policy_attachment.eksctl_ec2).policy_arn == "arn:aws:iam::aws:policy/AmazonEC2FullAccess"
+    error_message = "The role should carry AmazonEC2FullAccess, the first of eksctl's minimum policies."
+  }
+
+  assert {
+    condition     = one(aws_iam_role_policy_attachment.eksctl_cloudformation).policy_arn == "arn:aws:iam::aws:policy/AWSCloudFormationFullAccess"
+    error_message = "The role should carry AWSCloudFormationFullAccess, the second of eksctl's minimum policies."
+  }
+
+  assert {
+    condition     = length(aws_iam_role_policy.eksctl_eks) == 1 && length(aws_iam_role_policy.eksctl_iam) == 1
+    error_message = "The role should carry eksctl's two policies of its own."
+  }
+
+  # Rights without the tools are a cluster type that fails on its first call.
+  assert {
+    condition = anytrue([
+      for line in split("\n", module.bootstrap.install_script) :
+      strcontains(split("#", line)[0], "--output /usr/local/bin/aws-iam-authenticator")
+    ])
+    error_message = "eks_manage_clusters should install the tools without eks_tools being set as well."
+  }
+
+  # The features share a role and nothing else.
+  assert {
+    condition     = length(aws_iam_role_policy_attachment.ssm) == 0
+    error_message = "eks_manage_clusters must not quietly grant Session Manager access."
+  }
+
+  # Not asserted: that instance_role_name names this role. The name comes from
+  # a prefix, so it is unknown until apply and the comparison cannot be
+  # evaluated at plan time.
+}
+
+# The one statement that lets the instance change IAM is the one that would
+# turn this role into an administrator if its resources were ever widened.
+run "the_iam_rights_reach_only_what_eksctl_names" {
+  command = plan
+
+  variables {
+    eks_manage_clusters = true
+  }
+
+  assert {
+    condition = alltrue([
+      for arn in data.aws_iam_policy_document.eksctl_iam[0].statement[0].resources :
+      anytrue([
+        strcontains(arn, "/eksctl-"),
+        endswith(arn, ":oidc-provider/*"),
+        endswith(arn, "/AWSServiceRoleForAmazonEKSNodegroup"),
+      ])
+    ])
+    error_message = "The rights to create, change and pass roles must stay on names starting with eksctl-."
+  }
+
+  assert {
+    condition     = contains(data.aws_iam_policy_document.eksctl_iam[0].statement[0].actions, "iam:PassRole")
+    error_message = "The first statement is expected to be the one holding iam:PassRole; the check above is about that statement."
+  }
+
+  assert {
+    condition     = one(data.aws_iam_policy_document.eksctl_iam[0].statement[2].condition).variable == "iam:AWSServiceName"
+    error_message = "Creating service-linked roles must stay limited to the EKS services."
+  }
+}
+
+# EC2 refuses user data over 16 KB, and it refuses at launch, not at plan.
+# The EKS block is the largest thing this module can ask the bootstrap for.
+run "the_boot_script_still_fits_in_user_data" {
+  command = plan
+
+  variables {
+    eks_manage_clusters   = true
+    license_ssm_parameter = "/dss/license"
+  }
+
+  assert {
+    condition     = length(module.bootstrap.install_script) < 16384
+    error_message = "The boot script has outgrown EC2's 16 KB limit on user data."
+  }
+}
+

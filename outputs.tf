@@ -45,6 +45,16 @@ output "instance_profile_name" {
   value       = local.needs_instance_profile ? aws_iam_instance_profile.ssm[0].name : null
 }
 
+output "instance_role_name" {
+  description = <<-EOT
+    The IAM role behind the instance profile, or null when the module created
+    none. Attach your own policies to it with aws_iam_role_policy or
+    aws_iam_role_policy_attachment, for example the rights to read one EKS
+    cluster that DSS attaches to.
+  EOT
+  value       = local.needs_instance_profile ? aws_iam_role.ssm[0].name : null
+}
+
 output "api_key_path" {
   description = <<-EOT
     Where the bootstrap wrote the admin API key, which is what the dataiku
