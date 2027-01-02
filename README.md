@@ -2,6 +2,11 @@
 
 Runs [Dataiku DSS](https://www.dataiku.com/) on an EC2 instance.
 
+> This is an independent community project. It is not affiliated with,
+> endorsed by or supported by Dataiku. Dataiku and Dataiku DSS are
+> trademarks of Dataiku. DSS is Dataiku's software under Dataiku's licence:
+> this module downloads it from Dataiku and contains none of it.
+
 The module creates a security group and an instance, then installs DSS through
 user-data: download, install, apply a licence, register the boot service, and
 optionally mint the API key needed to configure the instance afterwards.
@@ -259,23 +264,24 @@ it exists. Destroy it when you are done.
 
 ## Licensing
 
-A fresh instance asks whoever opens it first to register Free Edition. Until
-somebody does, it licenses only the `NONE` user profile, which is not enough
-for the `dataiku` provider to create a usable user.
+Dataiku's documentation says DSS
+[requires a licence](https://doc.dataiku.com/dss/latest/operations/license.html),
+and the Free Edition one costs nothing. A fresh instance asks whoever opens
+it first to register. Until somebody does, it licenses only the `NONE` user
+profile, which is not enough for the `dataiku` provider to create a usable
+user, so register before using the instance for anything.
 
 `license_ssm_parameter` makes that a one-time job: register once, keep the
 licence in Parameter Store, and every instance after that reads it at boot.
 `license_json` works too and is simpler, but it ends up in Terraform state
-and instance metadata. [docs/licensing.md](docs/licensing.md) has both, and
-the third option of letting the instance register itself.
+and instance metadata. [docs/licensing.md](docs/licensing.md) has both.
 
 None of them removes the DSS login page. DSS always asks for credentials,
 `admin` / `admin` on a fresh install.
 
-Whether the API answers at all is separate, and worth checking. A stock DSS
-15 Community Edition installed by this module answered it with no licence,
-and projects, groups, users, connections and scenarios were all created
-through it. An older `dataiku/dss` container refused with `DSS API is not
+Whether the API answers at all is separate, and worth checking once the
+instance is registered. A registered Free Edition of DSS 14.7.0, in Docker,
+answered it. An older `dataiku/dss` container refused with `DSS API is not
 available with your Free Edition license`.
 
 ```bash

@@ -1,21 +1,23 @@
 # Getting a licence onto the instance
 
-DSS will install and run without a licence, but a fresh instance asks whoever
-opens it first to register Free Edition: a form wanting a first name, a last
-name and an email address. Until somebody fills that in, the instance
-licenses only the `NONE` user profile, which means the dataiku provider cannot
-create a usable user and `terraform apply` on a configuration that creates
-one will fail.
+Dataiku's documentation says DSS
+[requires a licence](https://doc.dataiku.com/dss/latest/operations/license.html).
+The Free Edition one costs nothing: a fresh instance asks whoever opens it
+first to register, with a short form and agreement to Dataiku's terms. Until
+somebody fills that in, the instance licenses only the `NONE` user profile,
+which means the dataiku provider cannot create a usable user and
+`terraform apply` on a configuration that creates one will fail. Register
+before you use the instance for anything.
 
 That makes a rebuild a manual job, which is the thing worth fixing if you
 destroy and recreate often.
 
 One clarification first, because it is easy to expect too much: none of this
 removes the DSS **login page**. DSS is an application with user accounts and
-always asks for credentials, `admin` / `admin` on a fresh install. What the
-options below remove is the **registration form**.
+always asks for credentials, `admin` / `admin` on a fresh install. What storing
+the licence removes is the **registration form**.
 
-## Option A: store the licence, let the instance read it
+## Store the licence, let the instance read it
 
 This is what `license_ssm_parameter` is for. Register once, keep the licence
 in SSM Parameter Store, and every instance after that reads it at boot and
@@ -59,6 +61,8 @@ Two things worth knowing about how this works:
   registration and travels inside the signed licence rather than being
   derived from the hardware, so the same licence works on a machine that did
   not exist when it was issued. That is what makes storing it viable at all.
+  Whether your licence allows more than one instance is between you and
+  Dataiku, so check its terms before reusing one.
 - **The instance reads the parameter itself**, which is why naming one creates
   an instance profile even with `enable_ssm` off. Only the parameter name
   reaches Terraform state and instance user-data; the licence does not.
@@ -68,31 +72,11 @@ rendered into the boot script, so the licence ends up in Terraform state and
 in instance metadata where anyone with `ec2:DescribeInstanceAttribute` can
 read it back. Prefer the parameter.
 
-## Option B: let the instance register itself
+## Registering is left to you
 
-Not implemented here, and described so you can decide against it knowingly.
-
-Selecting Free Edition in the browser sends one unauthenticated request:
-
-```
-POST /api/registration/initial-register-community
-  userFirstName, userLastName, userEmail, instanceId
-```
-
-Dataiku answers with a signed licence and DSS writes it to
-`<data_dir>/config/license.json`. A step in the bootstrap could do the same
-with `curl` after the backend comes up, and then there is no licence to store
-anywhere.
-
-The reasons this module does not do that:
-
-- It accepts Dataiku's Free Edition terms as a side effect of a boot, on
-  every rebuild, rather than once deliberately.
-- The name and email have to reach the boot script, which puts them in
-  instance metadata.
-- It depends on an undocumented endpoint at boot. If that changes, instances
-  come up unlicensed and the reason is several layers down in a cloud-init
-  log.
+This module does not register an instance for you. Registering accepts
+Dataiku's terms, and that should happen once, deliberately, by the person
+it binds, not as a side effect of a boot.
 
 ## Reading the admin API key
 
